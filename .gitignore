@@ -1,0 +1,18 @@
+/build/
+/dist/
+/.sdk/
+__pycache__/
+.DS_Store
+
+# Local only: test logs, backups and my own scripts with paths of this computer.
+/work/
+/versiones/
+/compilar.bat
+/instalar.ps1
+/probar.ps1
+/GUIA_PRUEBA.md
+
+
+# Videos and screenshots of the tests: the game's picture, not part of the mod.
+*.mp4
+*.png
