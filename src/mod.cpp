@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Físicas de orejas y cola — Ratchet & Clank 2: Going Commando (PAL).
+// Físicas de orejas y cola — Ratchet & Clank 2: Going Commando (PAL y NTSC-U).
 //
 // FASE 1: inercia, al estilo de KawaiPhysics. Cada cadena (oreja izquierda 41-43, oreja derecha
 // 44-46, cola 104-110) es una fila de partículas en el mundo: la primera va pegada a su hueso, las
@@ -10,7 +10,7 @@
 // animación del juego (hero_set_joints). Solo se ve: el juego no se entera.
 //
 // La pose de reposo sale de moby_0.glb, el modelo de Ratchet que el extractor sacó del disco del
-// jugador (port/pal/level_NN/mobys). El mod no lleva ningún dato del juego.
+// jugador (port/<versión>/level_NN/mobys). El mod no lleva ningún dato del juego.
 //
 // El SDK no da dónde están los huesos de Ratchet al dibujarlo (moby_joint_frame falla con el
 // héroe), así que el mod lee de la memoria del juego los giros de su animación en cada tick (como
@@ -28,6 +28,7 @@
 //   ET_PUSH_FROM / ET_PUSH_TO   ticks en que va el empujón
 //   ET_LOG=1   registro cada 5 ticks (2: y la cola)          ET_OFF=1   simula pero no gira nada
 //   ET_NO_SCENES=1   sin físicas en las cinemáticas      ET_SCENE=1 / ET_TRANS=1   sondas de escenas
+//   ET_HERO=189E20   otra dirección del héroe (en hexadecimal), para probar la comprobación
 //
 // 0.3.0: también en las cinemáticas del motor del juego (las de vídeo no tienen nada que mover).
 #include <algorithm>
@@ -48,7 +49,11 @@ namespace {
 
 using gaddr = uint32_t;
 
-constexpr gaddr k_hero_pal = 0x00189EA0u;  // el héroe en PAL
+// El héroe en cada disco: su moby (+0x2290) es g_pHeroMoby, 0x0018C0B0 en los dos NTSC-U (1.01 y
+// 2.00: games/rac2/ntsc/symbol_addrs/usa*/symbol_addrs.txt de OpenRAC) y 0x0018C130 en PAL. El
+// resto de lo que lee el mod (el moby, su clase, sus fotogramas) es el mismo código en todos.
+gaddr s_hero = 0;
+std::string s_version = "pal";  // la carpeta port/<versión> del modelo de Ratchet
 constexpr uint32_t k_moby = 0x2290u;       // su moby
 constexpr float k_deg = 3.14159265f / 180.0f;
 constexpr float k_dt = 1.0f / 50.0f;  // un tick PAL
@@ -144,7 +149,7 @@ bool read_rest(int level) {
     for (int l : {level, 1, 0}) {
         char name[16];
         std::snprintf(name, sizeof name, "level_%02d", l);
-        used = data + "/port/pal/" + name + "/mobys/moby_0.glb";
+        used = data + "/port/" + s_version + "/" + name + "/mobys/moby_0.glb";
         std::ifstream file(used, std::ios::binary);
         bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
         if (bytes.size() >= 20) break;
@@ -553,7 +558,7 @@ void scene_probe() {
     }
     if (st.phase != OPENRAC_PLAY_SCENE) return;
     if (s_scene_ticks++ % 50 != 0) return;
-    const gaddr hero_moby = ram<uint32_t>(k_hero_pal + k_moby);
+    const gaddr hero_moby = ram<uint32_t>(s_hero + k_moby);
     const int hero_slot = hero_moby != 0 ? s_mod->moby_slot_of(hero_moby) : -1;
     const gaddr base = hero_slot >= 0 ? hero_moby - 0x100u * static_cast<uint32_t>(hero_slot) : 0;
     const std::vector<openrac_moby> list = s_mod->moby_list();
@@ -656,9 +661,22 @@ V3 s_hero_vel{};           // velocidad de Ratchet (unidades/s), medida y suaviz
 V3 s_hero_air{};           // el aire que le da este tick (para el registro)
 V3 s_hero_zone{};
 
+uint32_t s_bad_hero_logged = 0;
+uint32_t s_bad_hero_ticks = 0;  // ticks seguidos sin un Ratchet válido (al cargar un nivel hay alguno)
+
 void hero_tick() {
-    const gaddr moby = ram<uint32_t>(k_hero_pal + k_moby);
-    const bool live = moby != 0 && read_anim(moby);
+    const gaddr moby = ram<uint32_t>(s_hero + k_moby);
+    // Un moby del nivel con el esqueleto de Ratchet; si no, no es él (otra versión del juego con el
+    // héroe en otro sitio): el mod no toca nada.
+    if (moby == 0 || s_mod->moby_slot_of(moby) < 0 || class_joints(moby) != k_joints) {
+        if (++s_bad_hero_ticks == 100 && s_bad_hero_logged++ == 0) {
+            log("no encuentro a Ratchet en %08X (moby %08X, %d huesos): el mod se queda quieto", s_hero, moby,
+                class_joints(moby));
+        }
+        return;
+    }
+    s_bad_hero_ticks = 0;
+    const bool live = read_anim(moby);
     if (!live) {
         use_rest_pose();
         if (s_anim_fail_logged++ < 3) {
@@ -822,7 +840,7 @@ void scene_release(const char* why) {
 
 // El Ratchet de la escena: de la clase 0, con su esqueleto, dibujado y que no es el del jugador.
 int find_scene_ratchet(gaddr& addr, openrac_moby& found) {
-    const gaddr hero_moby = ram<uint32_t>(k_hero_pal + k_moby);
+    const gaddr hero_moby = ram<uint32_t>(s_hero + k_moby);
     const int hero_slot = hero_moby != 0 ? s_mod->moby_slot_of(hero_moby) : -1;
     if (hero_slot < 0) return -1;
     const gaddr base = hero_moby - 0x100u * static_cast<uint32_t>(hero_slot);
@@ -915,7 +933,15 @@ void on_frame() {
 
 void load(openrac::Mod& mod) {
     if (mod.game() != "rac2") throw openrac::Error("este mod es para Ratchet & Clank 2: Going Commando");
-    if (mod.version() != std::string("pal")) throw openrac::Error("por ahora solo el disco PAL");
+    s_version = mod.version();
+    if (s_version == "pal") {
+        s_hero = 0x00189EA0u;
+    } else if (s_version == "ntsc" || s_version == "ntsc2") {
+        s_hero = 0x00189E20u;
+    } else {
+        throw openrac::Error("este disco aún no está soportado (solo PAL y NTSC-U)");
+    }
+    if (const char* p = std::getenv("ET_HERO"); p != nullptr && *p) s_hero = static_cast<gaddr>(std::strtoul(p, nullptr, 16));
     if (mod.api().api_minor < 35) throw openrac::Error("hace falta OpenRAC con la API 1.35 o más nueva");
     s_mod = &mod;
     s_ear = {env_float("ET_EAR_STIFF", s_ear.stiffness), env_float("ET_EAR_DAMP", s_ear.damping),
@@ -945,6 +971,7 @@ void load(openrac::Mod& mod) {
     s_scene_probe = static_cast<int>(env_float("ET_SCENE", 0));
     s_scenes = env_float("ET_NO_SCENES", 0) == 0;
     mod.on_frame([] { on_frame(); });
+    log("disco %s: el héroe en %08X", s_version.c_str(), s_hero);
     log("listo: orejas rigidez %.3f (punta %.2f) amort. %.2f máx %.0f° inercia x%.1f; cola %.3f (%.2f) %.2f %.0f° x%.1f",
         s_ear.stiffness, s_ear.tip_stiffness, s_ear.damping, s_ear.max_deg, s_ear.inertia, s_tail.stiffness,
         s_tail.tip_stiffness, s_tail.damping, s_tail.max_deg, s_tail.inertia);
@@ -956,4 +983,4 @@ void load(openrac::Mod& mod) {
 
 }  // namespace
 
-OPENRAC_MOD_CPP("rac2-ear-tail", "1.0.0", load)
+OPENRAC_MOD_CPP("rac2-ear-tail", "1.1.0", load)
